@@ -21,6 +21,14 @@ on:
         description: "Custom kernel LOCALVERSION suffix"
         required: true
         default: "-Droidspaces"
+      lto_mode:
+        description: "Clang LTO mode (full = stock floral_defconfig, thin = much less RAM at link time)"
+        type: choice
+        required: true
+        default: full
+        options:
+          - full
+          - thin
 
 jobs:
   build:
@@ -35,6 +43,7 @@ jobs:
       ENABLE_KSUN: ${{ inputs.enable_ksun }}
       ENABLE_BACKPORTS: ${{ inputs.enable_backports }}
       CUSTOM_LOCALVERSION: ${{ inputs.localversion }}
+      LTO_MODE: ${{ inputs.lto_mode }}
 
     steps:
       - name: Checkout builder repo
@@ -172,6 +181,12 @@ jobs:
           echo "CONFIG_LOCALVERSION=\"${CUSTOM_LOCALVERSION}\"" >> /tmp/build.fragment
           echo "# CONFIG_LOCALVERSION_AUTO is not set" >> /tmp/build.fragment
 
+          if [[ "$LTO_MODE" == "thin" ]]; then
+            echo "CONFIG_THINLTO=y" >> /tmp/build.fragment
+          else
+            echo "# CONFIG_THINLTO is not set" >> /tmp/build.fragment
+          fi
+
           if [[ "$ENABLE_KSUN" == "true" ]]; then
             cat >> /tmp/build.fragment <<'EOF'
           CONFIG_KSU=y
@@ -185,6 +200,19 @@ jobs:
 
           cd ..
           ENABLE_KSUN="$ENABLE_KSUN" bash scripts/verify_config.sh kernel/out/.config
+          echo "=== LTO / CFI state ==="
+          grep -E '^(# )?CONFIG_(LTO_CLANG|THINLTO|CFI_CLANG|SHADOW_CALL_STACK)[= ]' kernel/out/.config
+
+      - name: Add 32G swap for the LTO vmlinux link (runner has 16G RAM)
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 32G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h /
 
       - name: Compile kernel Image.lz4, DTBs, and vendor modules
         run: |
@@ -207,7 +235,10 @@ jobs:
             DTC_EXT="$HOME/dtc/dtc"
           )
 
-          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.lz4 dtbs modules
+          # vmlinux LTO link first, alone, so module compiles don't compete for RAM
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.lz4 dtbs
+          free -h
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" modules
           rm -rf ../mod_staging
           make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH=../mod_staging INSTALL_MOD_STRIP=1 modules_install
 
