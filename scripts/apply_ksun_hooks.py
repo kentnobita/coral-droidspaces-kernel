@@ -196,7 +196,8 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
         "ksu_handle_sys_read",
         """SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
-\tstruct fd f = fdget_pos(fd);""",
+\tstruct fd f = fdget_pos(fd);
+\tssize_t ret = -EBADF;""",
         """#ifdef CONFIG_KSU_MANUAL_HOOK
 extern bool ksu_vfs_read_hook __read_mostly;
 extern void ksu_handle_sys_read(unsigned int fd);
@@ -205,6 +206,8 @@ extern void ksu_handle_sys_read(unsigned int fd);
 SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
 \tstruct fd f = fdget_pos(fd);
+\tssize_t ret = -EBADF;
+
 #ifdef CONFIG_KSU_MANUAL_HOOK
 \tif (unlikely(ksu_vfs_read_hook))
 \t\tksu_handle_sys_read(fd);
