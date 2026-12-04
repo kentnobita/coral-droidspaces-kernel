@@ -135,6 +135,10 @@ jobs:
           cd ..
           python3 scripts/apply_ksun_hooks.py kernel
 
+      - name: Apply 4.14 compile compatibility fixes (netprio_cgroup)
+        run: |
+          python3 scripts/fix_414_compat.py kernel
+
       - name: Configure kernel (floral_defconfig + Droidspaces fragment)
         run: |
           export PATH="$HOME/toolchain/bin:$PATH"
