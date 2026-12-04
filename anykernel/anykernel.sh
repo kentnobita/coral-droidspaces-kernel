@@ -13,16 +13,18 @@ do.cleanup=1
 do.cleanuponabort=0
 device.name1=coral
 device.name2=flame
-supported.versions=13 - 17
+device.name3=floral
+supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
-'; }
+'; } # end properties
 
 ### AnyKernel install
-block=boot;
-is_slot_device=1;
-ramdisk_compression=auto;
-patch_vbmeta_flag=auto;
+# boot shell variables
+BLOCK=boot;
+IS_SLOT_DEVICE=1;
+RAMDISK_COMPRESSION=auto;
+PATCH_VBMETA_FLAG=auto;
 
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh;

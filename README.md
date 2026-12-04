@@ -47,8 +47,8 @@ Nếu chẳng may kernel mới không boot được, bạn chỉ cần flash l�
    ```
 2. **Cài module trước (chưa khởi động lại)**:
    - Mở **KernelSU Next Manager** → tab **Modules** → **Install** → chọn `KSU-Modules-coral-droidspaces.zip` → cài xong **đừng reboot vội**.
-3. **Flash kernel**:
-   - Dùng **Kernel Flasher** / **Horizon Kernel Flasher** (hoặc recovery TWRP/OrangeFox) flash `AnyKernel3-coral-droidspaces.zip` vào slot hiện tại (`_b`).
+3. **Flash kernel** (không cài file AnyKernel3 qua mục Modules của KernelSU):
+   - Dùng **Kernel Flasher** / **Horizon Kernel Flasher** / **Franco Kernel Manager** (hoặc **TWRP** / **OrangeFox** / **LineageOS Recovery `adb sideload`**) flash `AnyKernel3-coral-droidspaces.zip` vào slot hiện tại (`_a` hoặc `_b`).
 4. **Khởi động lại máy**.
 
 ---

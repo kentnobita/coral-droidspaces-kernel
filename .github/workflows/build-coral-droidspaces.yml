@@ -249,17 +249,42 @@ jobs:
       - name: Package AnyKernel3 flashable zip (boot_a / boot_b)
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+          rm -rf AnyKernel3/.git AnyKernel3/.github AnyKernel3/README.md \
+                 AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
           cp anykernel/anykernel.sh AnyKernel3/anykernel.sh
-          chmod +x AnyKernel3/anykernel.sh
+          chmod 0755 AnyKernel3/anykernel.sh AnyKernel3/META-INF/com/google/android/update-binary AnyKernel3/tools/*
 
           cp kernel/out/arch/arm64/boot/Image.lz4 AnyKernel3/Image.lz4
           cat kernel/out/arch/arm64/boot/dts/google/qcom-base/sm8150.dtb \
               kernel/out/arch/arm64/boot/dts/google/qcom-base/sm8150-v2.dtb \
               > AnyKernel3/dtb
 
+          # Validate AnyKernel3 script & payload before zipping
+          sh -n AnyKernel3/anykernel.sh
+          for var in BLOCK IS_SLOT_DEVICE RAMDISK_COMPRESSION PATCH_VBMETA_FLAG; do
+            grep -q "^${var}=" AnyKernel3/anykernel.sh || {
+              echo "[FATAL] Missing uppercase ${var}= in anykernel.sh (required by ak3-core.sh)"
+              exit 1
+            }
+          done
+          lz4 -t AnyKernel3/Image.lz4
+          python3 -c '
+          import struct
+          data = open("AnyKernel3/dtb", "rb").read()
+          off, count = 0, 0
+          while off < len(data):
+              magic, size = struct.unpack(">II", data[off:off+8])
+              assert magic == 0xd00dfeed and size > 0, f"Invalid DTB at {off}: magic={hex(magic)} size={size}"
+              off += size
+              count += 1
+          assert count >= 2 and off == len(data), f"Unexpected DTB layout: count={count}, off={off}, len={len(data)}"
+          print(f"[OK] Verified {count} concatenated DTBs ({len(data)} bytes)")
+          '
+
           mkdir -p artifacts
-          (cd AnyKernel3 && zip -r9 ../artifacts/AnyKernel3-coral-droidspaces.zip .)
+          (cd AnyKernel3 && zip -r9 ../artifacts/AnyKernel3-coral-droidspaces.zip *)
+          unzip -t artifacts/AnyKernel3-coral-droidspaces.zip
+          unzip -l artifacts/AnyKernel3-coral-droidspaces.zip
           ls -lh artifacts/AnyKernel3-coral-droidspaces.zip
 
       - name: Package KernelSU-Next / Magisk vendor modules zip (Wi-Fi + Audio + IncrementalFS)
@@ -283,14 +308,14 @@ jobs:
           cp "$TMP_DEP/lib/modules/$KREL/modules.softdep" "$MOD_DIR/modules.softdep"
           rm -rf "$TMP_DEP"
 
-          # Generate modules.load (only modules that were actually built)
+          # Generate modules.load in dependency (topological) order
           : > "$MOD_DIR/modules.load"
           for m in \
-            incrementalfs.ko adsp_loader_dlkm.ko apr_dlkm.ko q6_notifier_dlkm.ko \
-            q6_pdr_dlkm.ko wglink_dlkm.ko q6_dlkm.ko stub_dlkm.ko usf_dlkm.ko \
+            incrementalfs.ko q6_pdr_dlkm.ko q6_notifier_dlkm.ko apr_dlkm.ko \
+            adsp_loader_dlkm.ko wglink_dlkm.ko q6_dlkm.ko stub_dlkm.ko usf_dlkm.ko \
             pinctrl_wcd_dlkm.ko swr_dlkm.ko swr_ctrl_dlkm.ko wcd_core_dlkm.ko \
-            wcd_spi_dlkm.ko wcd9xxx_dlkm.ko mbhc_dlkm.ko wcd934x_dlkm.ko \
-            wcd9360_dlkm.ko wcd_cpe_dlkm.ko wsa881x_dlkm.ko cs35l36_dlkm.ko \
+            wcd_spi_dlkm.ko wcd9xxx_dlkm.ko mbhc_dlkm.ko wcd_cpe_dlkm.ko \
+            wsa881x_dlkm.ko wcd934x_dlkm.ko wcd9360_dlkm.ko cs35l36_dlkm.ko \
             platform_dlkm.ko native_dlkm.ko machine_dlkm.ko msm_11ad_proxy.ko \
             softdog.ko wlan.ko; do
             if [[ -f "$MOD_DIR/$m" ]]; then
@@ -310,9 +335,10 @@ jobs:
           MODDIR="${0%/*}"
           MDIR="$MODDIR/system/vendor/lib/modules"
           if [ -f "$MDIR/modules.load" ]; then
+            modprobe -d "$MDIR" --all="$MDIR/modules.load" 2>/dev/null || \
             while IFS= read -r mod; do
               [ -z "$mod" ] && continue
-              modprobe -d "$MDIR" "$mod" 2>/dev/null || insmod "$MDIR/$mod" 2>/dev/null || true
+              modprobe -d "$MDIR" "${mod%.ko}" 2>/dev/null || insmod "$MDIR/$mod" 2>/dev/null || true
             done < "$MDIR/modules.load"
           fi
           EOF
@@ -327,8 +353,12 @@ jobs:
           description=Matching wlan.ko, audio DLKM, and incrementalfs.ko for $KREL
           EOF
 
-          (cd "$MOD_ROOT" && zip -r9 ../artifacts/KSU-Modules-coral-droidspaces.zip .)
+          (cd "$MOD_ROOT" && zip -r9 ../artifacts/KSU-Modules-coral-droidspaces.zip *)
           ls -lh artifacts/KSU-Modules-coral-droidspaces.zip
+
+      - name: Copy kernel config for artifact upload
+        run: |
+          cp kernel/out/.config artifacts/kernel.config
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -337,5 +367,5 @@ jobs:
           path: |
             artifacts/AnyKernel3-coral-droidspaces.zip
             artifacts/KSU-Modules-coral-droidspaces.zip
-            kernel/out/.config
+            artifacts/kernel.config
           retention-days: 30
