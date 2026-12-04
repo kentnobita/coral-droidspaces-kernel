@@ -157,6 +157,7 @@ jobs:
             STRIP=llvm-strip
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            DTC_EXT=/usr/bin/dtc
           )
 
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
@@ -197,6 +198,7 @@ jobs:
             STRIP=llvm-strip
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            DTC_EXT=/usr/bin/dtc
           )
 
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.lz4 dtbs modules
