@@ -1,0 +1,277 @@
+name: Build Pixel 4 XL (coral) Droidspaces Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: "LineageOS android_kernel_google_msm-4.14 branch"
+        required: true
+        default: "lineage-24.0"
+      enable_ksun:
+        description: "Integrate KernelSU-Next (legacy branch with 4.14 manual hooks)"
+        type: boolean
+        required: true
+        default: true
+      enable_backports:
+        description: "Apply Droidspaces 4.14 systemd backports (pidfd + 4.14 series)"
+        type: boolean
+        required: true
+        default: true
+      localversion:
+        description: "Custom kernel LOCALVERSION suffix"
+        required: true
+        default: "-Droidspaces"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      ARCH: arm64
+      SUBARCH: arm64
+      DEFCONFIG: floral_defconfig
+      CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20261022-release/Clang-14.0.6-20261022.tar.gz
+      KERNEL_REPO: https://github.com/LineageOS/android_kernel_google_msm-4.14.git
+      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      ENABLE_KSUN: ${{ inputs.enable_ksun }}
+      ENABLE_BACKPORTS: ${{ inputs.enable_backports }}
+      CUSTOM_LOCALVERSION: ${{ inputs.localversion }}
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Maximize free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl device-tree-compiler \
+            flex git kmod libelf-dev libssl-dev lz4 python3 \
+            tar unzip xz-utils zip zstd
+
+      - name: Download ZyC Clang 14.0.6 toolchain
+        run: |
+          mkdir -p "$HOME/toolchain"
+          curl -fSL "$CLANG_URL" -o /tmp/clang.tar.gz
+          tar -xzf /tmp/clang.tar.gz -C "$HOME/toolchain"
+          rm -f /tmp/clang.tar.gz
+          "$HOME/toolchain/bin/clang" --version
+
+      - name: Clone LineageOS Pixel 4 XL (msm-4.14) kernel source
+        run: |
+          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          git -C kernel log -1 --oneline
+
+      - name: Apply Droidspaces official non-GKI patches
+        run: |
+          mkdir -p /tmp/ds-patches
+          curl -fSL "https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/non-GKI/01.fix_kernel_panic_in_xt_qtaguid.patch" \
+            -o /tmp/ds-patches/01.patch
+          curl -fSL "https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/non-GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch" \
+            -o /tmp/ds-patches/02.patch
+
+          cd kernel
+          for p in /tmp/ds-patches/*.patch; do
+            echo "[*] Checking $(basename "$p")..."
+            if git apply --check "$p" 2>/dev/null; then
+              git apply "$p"
+              echo "[+] Applied $(basename "$p")"
+            elif git apply --reverse --check "$p" 2>/dev/null; then
+              echo "[=] Already present: $(basename "$p")"
+            else
+              echo "[!] Skipped $(basename "$p") (tree differs; continuing)"
+            fi
+          done
+
+      - name: Apply Droidspaces 4.14 systemd backports
+        if: ${{ inputs.enable_backports }}
+        run: |
+          git clone --depth=1 https://github.com/Droidspaces/droidspaces-backports.git backports
+          echo "=== Kernel probe BEFORE backports ==="
+          bash backports/tools/probe-kernel.sh kernel || true
+
+          cd kernel
+          if [[ -d ../backports/pidfd-backport-4.14 ]]; then
+            for p in ../backports/pidfd-backport-4.14/*.patch; do
+              [[ -f "$p" ]] || continue
+              if git apply --check "$p" 2>/dev/null; then
+                git apply "$p"
+                echo "[+] Applied pidfd patch: $(basename "$p")"
+              elif git apply --reverse --check "$p" 2>/dev/null; then
+                echo "[=] Already applied: $(basename "$p")"
+              else
+                echo "[!] Skipped pidfd patch: $(basename "$p")"
+              fi
+            done
+          fi
+
+          if [[ -d ../backports/kernel-4.14-series ]]; then
+            for p in ../backports/kernel-4.14-series/*.patch; do
+              [[ -f "$p" ]] || continue
+              if git apply --check "$p" 2>/dev/null; then
+                git apply "$p"
+                echo "[+] Applied 4.14-series patch: $(basename "$p")"
+              elif git apply --reverse --check "$p" 2>/dev/null; then
+                echo "[=] Already applied: $(basename "$p")"
+              else
+                echo "[!] Skipped 4.14-series patch: $(basename "$p")"
+              fi
+            done
+          fi
+
+          cd ..
+          echo "=== Kernel probe AFTER backports ==="
+          bash backports/tools/probe-kernel.sh kernel || true
+
+      - name: Integrate KernelSU-Next (legacy + 4.14 manual hooks)
+        if: ${{ inputs.enable_ksun }}
+        run: |
+          cd kernel
+          curl -fSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+          cd ..
+          python3 scripts/apply_ksun_hooks.py kernel
+
+      - name: Configure kernel (floral_defconfig + Droidspaces fragment)
+        run: |
+          export PATH="$HOME/toolchain/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
+
+          cp ../configs/droidspaces_coral.fragment /tmp/build.fragment
+          echo "CONFIG_LOCALVERSION=\"${CUSTOM_LOCALVERSION}\"" >> /tmp/build.fragment
+          echo "# CONFIG_LOCALVERSION_AUTO is not set" >> /tmp/build.fragment
+
+          if [[ "$ENABLE_KSUN" == "true" ]]; then
+            cat >> /tmp/build.fragment <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KSU_MANUAL_HOOK=y
+          # CONFIG_KSU_KPROBES_HOOK is not set
+          EOF
+          fi
+
+          ARCH=arm64 scripts/kconfig/merge_config.sh -m -O out out/.config /tmp/build.fragment
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          cd ..
+          ENABLE_KSUN="$ENABLE_KSUN" bash scripts/verify_config.sh kernel/out/.config
+
+      - name: Compile kernel Image.lz4, DTBs, and vendor modules
+        run: |
+          export PATH="$HOME/toolchain/bin:$PATH"
+          cd kernel
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.lz4 dtbs modules
+          rm -rf ../mod_staging
+          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH=../mod_staging INSTALL_MOD_STRIP=1 modules_install
+
+          ls -lh out/arch/arm64/boot/Image.lz4
+          ls -lh out/arch/arm64/boot/dts/google/qcom-base/sm8150*.dtb
+
+      - name: Package AnyKernel3 flashable zip (boot_a / boot_b)
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+          cp anykernel/anykernel.sh AnyKernel3/anykernel.sh
+          chmod +x AnyKernel3/anykernel.sh
+
+          cp kernel/out/arch/arm64/boot/Image.lz4 AnyKernel3/Image.lz4
+          cat kernel/out/arch/arm64/boot/dts/google/qcom-base/sm8150.dtb \
+              kernel/out/arch/arm64/boot/dts/google/qcom-base/sm8150-v2.dtb \
+              > AnyKernel3/dtb
+
+          mkdir -p artifacts
+          (cd AnyKernel3 && zip -r9 ../artifacts/AnyKernel3-coral-droidspaces.zip .)
+          ls -lh artifacts/AnyKernel3-coral-droidspaces.zip
+
+      - name: Package KernelSU-Next / Magisk vendor modules zip (Wi-Fi + Audio + IncrementalFS)
+        run: |
+          KREL="$(cat kernel/out/include/config/kernel.release)"
+          echo "Kernel release: $KREL"
+
+          MOD_ROOT="ksu_modules_pkg"
+          MOD_DIR="$MOD_ROOT/system/vendor/lib/modules"
+          mkdir -p "$MOD_DIR"
+
+          find mod_staging/lib/modules -type f -name '*.ko' -exec cp -v {} "$MOD_DIR/" \;
+
+          # Generate flat depmod metadata matching Android /vendor/lib/modules layout
+          TMP_DEP="$(mktemp -d)"
+          mkdir -p "$TMP_DEP/lib/modules/$KREL"
+          cp "$MOD_DIR"/*.ko "$TMP_DEP/lib/modules/$KREL/"
+          depmod -b "$TMP_DEP" "$KREL"
+          cp "$TMP_DEP/lib/modules/$KREL/modules.dep" "$MOD_DIR/modules.dep"
+          cp "$TMP_DEP/lib/modules/$KREL/modules.alias" "$MOD_DIR/modules.alias"
+          cp "$TMP_DEP/lib/modules/$KREL/modules.softdep" "$MOD_DIR/modules.softdep"
+          rm -rf "$TMP_DEP"
+
+          # Generate modules.load (only modules that were actually built)
+          : > "$MOD_DIR/modules.load"
+          for m in \
+            incrementalfs.ko adsp_loader_dlkm.ko apr_dlkm.ko q6_notifier_dlkm.ko \
+            q6_pdr_dlkm.ko wglink_dlkm.ko q6_dlkm.ko stub_dlkm.ko usf_dlkm.ko \
+            pinctrl_wcd_dlkm.ko swr_dlkm.ko swr_ctrl_dlkm.ko wcd_core_dlkm.ko \
+            wcd_spi_dlkm.ko wcd9xxx_dlkm.ko mbhc_dlkm.ko wcd934x_dlkm.ko \
+            wcd9360_dlkm.ko wcd_cpe_dlkm.ko wsa881x_dlkm.ko cs35l36_dlkm.ko \
+            platform_dlkm.ko native_dlkm.ko machine_dlkm.ko msm_11ad_proxy.ko \
+            softdog.ko wlan.ko; do
+            if [[ -f "$MOD_DIR/$m" ]]; then
+              echo "$m" >> "$MOD_DIR/modules.load"
+            fi
+          done
+
+          cat > "$MOD_ROOT/module.prop" <<EOF
+          id=coral_droidspaces_modules
+          name=Pixel 4 XL (coral) Droidspaces Vendor Modules
+          version=$KREL
+          versionCode=1
+          author=coral-droidspaces-kernel
+          description=Matching wlan.ko, audio DLKM, and incrementalfs.ko for $KREL
+          EOF
+
+          (cd "$MOD_ROOT" && zip -r9 ../artifacts/KSU-Modules-coral-droidspaces.zip .)
+          ls -lh artifacts/KSU-Modules-coral-droidspaces.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coral-droidspaces-kernel-${{ github.run_number }}
+          path: |
+            artifacts/AnyKernel3-coral-droidspaces.zip
+            artifacts/KSU-Modules-coral-droidspaces.zip
+            kernel/out/.config
+          retention-days: 30
