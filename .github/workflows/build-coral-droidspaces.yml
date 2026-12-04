@@ -22,13 +22,13 @@ on:
         required: true
         default: "-Droidspaces"
       lto_mode:
-        description: "Clang LTO mode (full = stock floral_defconfig, thin = much less RAM at link time)"
+        description: "Clang LTO mode (thin = fast & fits 16G RAM runner, full = stock floral_defconfig)"
         type: choice
         required: true
-        default: full
+        default: thin
         options:
-          - full
           - thin
+          - full
 
 jobs:
   build:
@@ -239,11 +239,12 @@ jobs:
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.lz4 dtbs
           free -h
           make -j"$(nproc)" "${MAKE_ARGS[@]}" modules
-          rm -rf ../mod_staging
-          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH=../mod_staging INSTALL_MOD_STRIP=1 modules_install
+          rm -rf "$GITHUB_WORKSPACE/mod_staging"
+          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$GITHUB_WORKSPACE/mod_staging" INSTALL_MOD_STRIP=1 modules_install
 
           ls -lh out/arch/arm64/boot/Image.lz4
           ls -lh out/arch/arm64/boot/dts/google/qcom-base/sm8150*.dtb
+          find "$GITHUB_WORKSPACE/mod_staging/lib/modules" -type f -name '*.ko' | sort
 
       - name: Package AnyKernel3 flashable zip (boot_a / boot_b)
         run: |
@@ -270,13 +271,13 @@ jobs:
           MOD_DIR="$MOD_ROOT/system/vendor/lib/modules"
           mkdir -p "$MOD_DIR"
 
-          find mod_staging/lib/modules -type f -name '*.ko' -exec cp -v {} "$MOD_DIR/" \;
+          find "$GITHUB_WORKSPACE/mod_staging/lib/modules" -type f -name '*.ko' -exec cp -v {} "$MOD_DIR/" \;
 
           # Generate flat depmod metadata matching Android /vendor/lib/modules layout
           TMP_DEP="$(mktemp -d)"
           mkdir -p "$TMP_DEP/lib/modules/$KREL"
           cp "$MOD_DIR"/*.ko "$TMP_DEP/lib/modules/$KREL/"
-          depmod -b "$TMP_DEP" "$KREL"
+          depmod -b "$TMP_DEP" -F kernel/out/System.map "$KREL"
           cp "$TMP_DEP/lib/modules/$KREL/modules.dep" "$MOD_DIR/modules.dep"
           cp "$TMP_DEP/lib/modules/$KREL/modules.alias" "$MOD_DIR/modules.alias"
           cp "$TMP_DEP/lib/modules/$KREL/modules.softdep" "$MOD_DIR/modules.softdep"
@@ -296,6 +297,26 @@ jobs:
               echo "$m" >> "$MOD_DIR/modules.load"
             fi
           done
+
+          echo "=== modules.load ==="
+          cat "$MOD_DIR/modules.load"
+          echo "=== modules.dep (head) ==="
+          head -n 15 "$MOD_DIR/modules.dep"
+
+          # Load matching .ko modules during post-fs-data (before audioserver/wificond start)
+          # because early-init vendor.modprobe runs before KSU mounts /vendor/lib/modules.
+          cat > "$MOD_ROOT/post-fs-data.sh" <<'EOF'
+          #!/system/bin/sh
+          MODDIR="${0%/*}"
+          MDIR="$MODDIR/system/vendor/lib/modules"
+          if [ -f "$MDIR/modules.load" ]; then
+            while IFS= read -r mod; do
+              [ -z "$mod" ] && continue
+              modprobe -d "$MDIR" "$mod" 2>/dev/null || insmod "$MDIR/$mod" 2>/dev/null || true
+            done < "$MDIR/modules.load"
+          fi
+          EOF
+          chmod 0755 "$MOD_ROOT/post-fs-data.sh"
 
           cat > "$MOD_ROOT/module.prop" <<EOF
           id=coral_droidspaces_modules
