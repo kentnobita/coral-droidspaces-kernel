@@ -330,17 +330,33 @@ jobs:
 
           # Load matching .ko modules during post-fs-data (before audioserver/wificond start)
           # because early-init vendor.modprobe runs before KSU mounts /vendor/lib/modules.
+          # Load one by one in modules.load order: modprobe --all does not guarantee
+          # dependency order, and adsp_loader_dlkm must come after apr_dlkm or ADSP
+          # never boots ("adsp_loader_dlkm: Unknown symbol apr_get_q6_state").
           cat > "$MOD_ROOT/post-fs-data.sh" <<'EOF'
           #!/system/bin/sh
           MODDIR="${0%/*}"
           MDIR="$MODDIR/system/vendor/lib/modules"
-          if [ -f "$MDIR/modules.load" ]; then
-            modprobe -d "$MDIR" --all="$MDIR/modules.load" 2>/dev/null || \
-            while IFS= read -r mod; do
-              [ -z "$mod" ] && continue
-              modprobe -d "$MDIR" "${mod%.ko}" 2>/dev/null || insmod "$MDIR/$mod" 2>/dev/null || true
-            done < "$MDIR/modules.load"
-          fi
+          [ -f "$MDIR/modules.load" ] || exit 0
+
+          # Wait (max 10s) for the KSU overlay to expose /vendor/lib/modules
+          i=0
+          while [ $i -lt 20 ]; do
+            [ -f /vendor/lib/modules/wlan.ko ] && break
+            sleep 0.5
+            i=$((i+1))
+          done
+
+          while IFS= read -r mod; do
+            [ -z "$mod" ] && continue
+            grep -q "^${mod%.ko} " /proc/modules 2>/dev/null && continue
+            insmod "$MDIR/$mod" 2>/dev/null && log -t coral_ds "loaded $mod" \
+              || log -t coral_ds "failed $mod"
+          done < "$MDIR/modules.load"
+
+          # ADSP is up only after adsp_loader_dlkm; restart audio so HAL rebinds
+          setprop ctl.restart vendor.audio-hal 2>/dev/null
+          setprop ctl.restart audioserver 2>/dev/null
           EOF
           chmod 0755 "$MOD_ROOT/post-fs-data.sh"
 

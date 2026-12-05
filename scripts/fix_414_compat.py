@@ -55,6 +55,23 @@ def main() -> int:
             print(f"[+] Removed duplicate __poll_t typedef in {event_queue_h}")
         else:
             print(f"[=] Already clean: {event_queue_h}")
+
+    # qcacld-3.0 (wlan.ko) gets broken symbol CRCs when CONFIG_MODVERSIONS meets
+    # Clang LTO on 4.14: "wlan: disagrees about version of symbol cfg80211_*".
+    # Kernel and every module are built in the same run, so symbol versioning
+    # buys nothing here; disabling it makes wlan.ko loadable.
+    defconfig = root / "arch/arm64/configs/floral_defconfig"
+    if defconfig.is_file():
+        text = defconfig.read_text(encoding="utf-8")
+        new = text.replace("CONFIG_MODVERSIONS=y", "# CONFIG_MODVERSIONS is not set")
+        if new != text:
+            defconfig.write_text(new, encoding="utf-8")
+            print(f"[+] Disabled CONFIG_MODVERSIONS in {defconfig}")
+        else:
+            print(f"[=] CONFIG_MODVERSIONS already disabled in {defconfig}")
+    else:
+        print(f"[!] Missing {defconfig}", file=sys.stderr)
+        return 1
     return 0
 
 

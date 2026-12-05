@@ -81,6 +81,11 @@ CONFIG_MACVLAN=y
 # Required on older Android kernels so container networking works
 # CONFIG_ANDROID_PARANOID_NETWORK is not set
 
+# Symbol versioning breaks qcacld-3.0 (wlan.ko) under Clang LTO on 4.14:
+# "wlan: disagrees about version of symbol cfg80211_*". Kernel and all modules
+# are built in the same run, so versioning is not needed.
+# CONFIG_MODVERSIONS is not set
+
 # --- Optional Firewall (UFW / Fail2Ban inside container) ---
 CONFIG_NETFILTER_XT_MATCH_COMMENT=y
 CONFIG_NETFILTER_XT_MATCH_STATE=y
