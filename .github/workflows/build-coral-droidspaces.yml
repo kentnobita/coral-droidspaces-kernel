@@ -293,7 +293,10 @@ jobs:
           echo "Kernel release: $KREL"
 
           MOD_ROOT="ksu_modules_pkg"
-          MOD_DIR="$MOD_ROOT/system/vendor/lib/modules"
+          # Keep modules under vendor_modules/ (NOT system/vendor/lib/modules) so
+          # KernelSU meta-overlayfs does not mount an overlay over /vendor, which
+          # would shadow child mounts such as /vendor/firmware_mnt (modem_b / WCN3990).
+          MOD_DIR="$MOD_ROOT/vendor_modules"
           mkdir -p "$MOD_DIR"
 
           find "$GITHUB_WORKSPACE/mod_staging/lib/modules" -type f -name '*.ko' -exec cp -v {} "$MOD_DIR/" \;
@@ -328,24 +331,23 @@ jobs:
           echo "=== modules.dep (head) ==="
           head -n 15 "$MOD_DIR/modules.dep"
 
-          # Load matching .ko modules during post-fs-data (before audioserver/wificond start)
-          # because early-init vendor.modprobe runs before KSU mounts /vendor/lib/modules.
-          # Load one by one in modules.load order: modprobe --all does not guarantee
-          # dependency order, and adsp_loader_dlkm must come after apr_dlkm or ADSP
-          # never boots ("adsp_loader_dlkm: Unknown symbol apr_get_q6_state").
+          # Bind-mount ONLY /vendor/lib/modules during post-fs-data (keeping
+          # /vendor/firmware_mnt visible for modem + WCN3990 Wi-Fi), load modules
+          # in dependency order (apr_dlkm before adsp_loader_dlkm), and boot ADSP
+          # before vendor.adsprpcd / vendor.audio-hal / audioserver start.
           cat > "$MOD_ROOT/post-fs-data.sh" <<'EOF'
           #!/system/bin/sh
           MODDIR="${0%/*}"
-          MDIR="$MODDIR/system/vendor/lib/modules"
+          MDIR="$MODDIR/vendor_modules"
           [ -f "$MDIR/modules.load" ] || exit 0
 
-          # Wait (max 10s) for the KSU overlay to expose /vendor/lib/modules
-          i=0
-          while [ $i -lt 20 ]; do
-            [ -f /vendor/lib/modules/wlan.ko ] && break
-            sleep 0.5
-            i=$((i+1))
-          done
+          chown -R 0:2000 "$MDIR" 2>/dev/null
+          chmod 0755 "$MDIR" 2>/dev/null
+          chmod 0644 "$MDIR"/* 2>/dev/null
+          chcon -R u:object_r:vendor_file:s0 "$MDIR" 2>/dev/null
+          mount --bind "$MDIR" /vendor/lib/modules 2>/dev/null \
+            && log -t coral_ds "bind-mounted /vendor/lib/modules" \
+            || log -t coral_ds "bind-mount /vendor/lib/modules failed"
 
           while IFS= read -r mod; do
             [ -z "$mod" ] && continue
@@ -354,17 +356,53 @@ jobs:
               || log -t coral_ds "failed $mod"
           done < "$MDIR/modules.load"
 
-          # ADSP is up only after adsp_loader_dlkm; restart audio so HAL rebinds
-          setprop ctl.restart vendor.audio-hal 2>/dev/null
-          setprop ctl.restart audioserver 2>/dev/null
+          i=0
+          while [ $i -lt 30 ]; do
+            [ -e /sys/kernel/boot_adsp/boot ] && break
+            sleep 0.1
+            i=$((i+1))
+          done
+          if [ -e /sys/kernel/boot_adsp/boot ]; then
+            echo 1 > /sys/kernel/boot_adsp/boot 2>/dev/null \
+              && log -t coral_ds "triggered boot_adsp" \
+              || log -t coral_ds "boot_adsp write failed"
+          fi
+
+          i=0
+          while [ $i -lt 40 ]; do
+            grep -q "sm8150" /proc/asound/cards 2>/dev/null && break
+            sleep 0.1
+            i=$((i+1))
+          done
           EOF
           chmod 0755 "$MOD_ROOT/post-fs-data.sh"
+
+          cat > "$MOD_ROOT/service.sh" <<'EOF'
+          #!/system/bin/sh
+          i=0
+          while [ $i -lt 60 ]; do
+            [ "$(getprop sys.boot_completed)" = "1" ] && break
+            sleep 1
+            i=$((i+1))
+          done
+
+          if ! grep -q "sm8150" /proc/asound/cards 2>/dev/null; then
+            [ -e /sys/kernel/boot_adsp/boot ] && echo 1 > /sys/kernel/boot_adsp/boot 2>/dev/null
+            sleep 2
+            setprop ctl.restart vendor.adsprpcd 2>/dev/null
+            setprop ctl.restart vendor.adsprpcd_audiopd 2>/dev/null
+            setprop ctl.restart vendor.audio-hal 2>/dev/null
+            setprop ctl.restart audioserver 2>/dev/null
+            log -t coral_ds "service.sh restarted audio stack after late ADSP boot"
+          fi
+          EOF
+          chmod 0755 "$MOD_ROOT/service.sh"
 
           cat > "$MOD_ROOT/module.prop" <<EOF
           id=coral_droidspaces_modules
           name=Pixel 4 XL (coral) Droidspaces Vendor Modules
           version=$KREL
-          versionCode=1
+          versionCode=2
           author=coral-droidspaces-kernel
           description=Matching wlan.ko, audio DLKM, and incrementalfs.ko for $KREL
           EOF
